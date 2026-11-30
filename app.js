@@ -9,6 +9,7 @@ const status = (message) => { $('#status').textContent = message; };
 const escape = (value = '') => String(value).replace(/[&<>"']/g, (char) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const storageKey = 'club-treasurer-v1';
+const backupConfigKey = 'club-treasurer-backup-connection-v1';
 let state = newState();
 let saving = false;
 let selection = new Set();
@@ -46,9 +47,77 @@ document.addEventListener('focusin', scheduleFocusedFieldReveal);
 window.visualViewport?.addEventListener('resize', scheduleFocusedFieldReveal);
 window.visualViewport?.addEventListener('scroll', scheduleFocusedFieldReveal);
 
-function save(next) {
+function backupConfig() {
+  try { return JSON.parse(localStorage.getItem(backupConfigKey) ?? '{}'); }
+  catch { return {}; }
+}
+
+function base64ToBytes(value) {
+  let base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  base64 += '='.repeat((4 - base64.length % 4) % 4);
+  const binary = atob(base64);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+function bytesToBase64(value) {
+  let binary = '';
+  value.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function backupCryptoKey(secret, usages) {
+  const raw = base64ToBytes(secret);
+  if (raw.length !== 32) throw new Error('백업 키 형식이 올바르지 않습니다.');
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, usages);
+}
+
+async function encryptBackup(next, secret) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await backupCryptoKey(secret, ['encrypt']);
+  const plain = new TextEncoder().encode(JSON.stringify({ format: 'member-check-backup', version: 1, state: next }));
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
+  return { version: 1, iv: bytesToBase64(iv), ciphertext: bytesToBase64(new Uint8Array(cipher)) };
+}
+
+async function decryptBackup(envelope, secret) {
+  if (envelope?.version !== 1 || !envelope.iv || !envelope.ciphertext) throw new Error('백업 형식을 확인할 수 없습니다.');
+  const key = await backupCryptoKey(secret, ['decrypt']);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(envelope.iv) }, key, base64ToBytes(envelope.ciphertext));
+  const backup = JSON.parse(new TextDecoder().decode(plain));
+  const restored = backup?.state;
+  if (backup?.format !== 'member-check-backup' || backup.version !== 1
+      || !restored || typeof restored !== 'object' || Array.isArray(restored)
+      || !Array.isArray(restored.semesters) || !Array.isArray(restored.events)
+      || !Array.isArray(restored.templates) || !restored.profile || typeof restored.profile !== 'object') {
+    throw new Error('백업 데이터 구조가 올바르지 않습니다.');
+  }
+  return restored;
+}
+
+async function remoteBackup(method, payload) {
+  const config = backupConfig();
+  if (!config.url || !config.accessKey || !config.encryptionKey) throw new Error('자동 백업 주소와 키를 먼저 저장해 주세요.');
+  const response = await fetch(config.url.replace(/\/$/, '') + '/backup', {
+    method,
+    headers: { Authorization: `Bearer ${config.accessKey}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  });
+  if (!response.ok) throw new Error(response.status === 404 ? 'Git 백업 파일이 아직 없어요.' : 'Git 자동 백업 서버에 연결하지 못했어요. 주소와 키를 확인해 주세요.');
+  return response.json();
+}
+
+async function save(next) {
   localStorage.setItem(storageKey, JSON.stringify(next));
   state = next;
+  const config = backupConfig();
+  if (!config.url || !config.accessKey || !config.encryptionKey) return null;
+  try {
+    await remoteBackup('PUT', await encryptBackup(next, config.encryptionKey));
+    return true;
+  } catch (error) {
+    status('기기에는 저장했지만 자동 백업에 실패했어요. 설정에서 연결을 확인해 주세요.');
+    return false;
+  }
 }
 
 async function change(edit, refresh = render, successMessage = '수정이 완료되었습니다.') {
@@ -57,9 +126,9 @@ async function change(edit, refresh = render, successMessage = '수정이 완료
   try {
     const next = structuredClone(state);
     edit(next);
-    await save(next);
+    const backupSaved = await save(next);
     refresh();
-    status('저장했어요.');
+    status(backupSaved === false ? '기기 저장 완료 · 자동 백업 실패' : backupSaved ? '기기 저장 및 암호화 백업 완료' : '저장했어요.');
     $('#completion-message').textContent = successMessage;
     if (!completionDialog.open) completionDialog.showModal();
   } catch (error) {
@@ -544,6 +613,7 @@ bind('#payment-form', (data) => {
 
 function renderSettingsView() {
   const profile = state.profile;
+  const savedBackup = backupConfig();
   app.innerHTML = `<div class="event-actions"><h1>설정</h1><a class="button-link" href="#settings/edit">설정 수정</a></div>
     <section><h2>총무 정보</h2>
       <p>이름: ${escape(profile.name || '미설정')}</p><p>은행: ${escape(profile.bank || '미설정')}</p>
@@ -558,7 +628,66 @@ function renderSettingsView() {
       <input id="backup-file" type="file" accept="application/json,.json" hidden>
       <p><small>복원하면 현재 브라우저에 저장된 내용을 백업 파일의 내용으로 바꿉니다.</small></p>
     </section>
+    <section><h2>Git 자동 백업</h2>
+      <p>앱에서 변경할 때마다 정산 데이터를 암호화해 비공개 백업 저장소에 보냅니다. 암호화 키는 웹사이트 코드에 들어가지 않습니다.</p>
+      <label>백업 서버 주소<input id="backup-url" type="url" placeholder="https://your-worker.workers.dev" value="${escape(savedBackup.url || '')}"></label>
+      <label>접속 키<input id="backup-access-key" type="password" autocomplete="new-password" placeholder="Worker 접속 키" value="${escape(savedBackup.accessKey || '')}"></label>
+      <div class="event-actions"><button id="generate-access-key" class="secondary" ${savedBackup.accessKey ? 'disabled' : ''}>접속 키 생성</button><button id="copy-access-key" class="secondary">키 복사</button></div>
+      <label>암호화 복구 키<input id="backup-encryption-key" type="password" autocomplete="new-password" placeholder="암호화 키를 만들거나 입력하세요" value="${escape(savedBackup.encryptionKey || '')}"></label>
+      <div class="event-actions"><button id="generate-encryption-key" class="secondary" ${savedBackup.encryptionKey ? 'disabled' : ''}>복구 키 생성</button><button id="copy-encryption-key" class="secondary">키 복사</button></div>
+      <button id="save-backup-config">연결 저장</button>
+      <div class="event-actions"><button id="backup-now" class="secondary" ${savedBackup.url && savedBackup.accessKey && savedBackup.encryptionKey ? '' : 'disabled'}>지금 백업</button><button id="restore-git-backup" class="secondary" ${savedBackup.url && savedBackup.accessKey && savedBackup.encryptionKey ? '' : 'disabled'}>Git 백업 복원</button></div>
+      <p><small>접속 키는 Worker의 BACKUP_TOKEN에 등록합니다. 복구 키는 이 브라우저 안에서만 사용되며 Worker에 전송되지 않습니다. 두 키를 모두 안전한 곳에 보관하세요.</small></p>
+    </section>
     <section><h2>저장 안내</h2><p>다른 기기나 브라우저와 자동 동기화되지 않습니다. 브라우저 데이터나 사이트 저장 공간을 지우면 백업하지 않은 정보가 삭제될 수 있습니다.</p></section>`;
+  const generateKey = (selector, property) => {
+    if (savedBackup[property]) return;
+    $(selector).value = bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
+    status('새 키를 생성했습니다. 안전한 곳에 보관한 뒤 연결을 저장하세요.');
+  };
+  const copyKey = async (selector) => {
+    const key = $(selector).value.trim();
+    if (!key) return status('먼저 키를 생성하거나 입력해 주세요.');
+    try {
+      await navigator.clipboard.writeText(key);
+      status('키를 복사했습니다. 비공개로 안전하게 보관해 주세요.');
+    } catch { status('브라우저에서 키 복사를 허용하지 않았어요.'); }
+  };
+  $('#generate-access-key').onclick = () => generateKey('#backup-access-key', 'accessKey');
+  $('#generate-encryption-key').onclick = () => generateKey('#backup-encryption-key', 'encryptionKey');
+  $('#copy-access-key').onclick = () => copyKey('#backup-access-key');
+  $('#copy-encryption-key').onclick = () => copyKey('#backup-encryption-key');
+  $('#save-backup-config').onclick = () => {
+    const url = $('#backup-url').value.trim().replace(/\/$/, '');
+    const accessKey = $('#backup-access-key').value.trim();
+    const encryptionKey = $('#backup-encryption-key').value.trim();
+    try {
+      if (new URL(url).protocol !== 'https:') throw new Error('백업 서버 주소는 https://로 시작해야 합니다.');
+      if (base64ToBytes(accessKey).length !== 32 || base64ToBytes(encryptionKey).length !== 32) throw new Error('두 키는 각각 생성한 32바이트 키를 입력해 주세요.');
+      localStorage.setItem(backupConfigKey, JSON.stringify({ url, accessKey, encryptionKey }));
+      status('백업 연결 정보를 저장했습니다. 지금 백업을 눌러 첫 암호화 백업을 만들 수 있어요.');
+      renderSettingsView();
+    } catch (error) { status(error.message || '백업 연결 정보를 확인해 주세요.'); }
+  };
+  $('#backup-now').onclick = async () => {
+    try {
+      await remoteBackup('PUT', await encryptBackup(state, savedBackup.encryptionKey));
+      status('현재 데이터를 암호화해 Git에 백업했습니다.');
+    } catch (error) { status(error.message || '백업에 실패했어요.'); }
+  };
+  $('#restore-git-backup').onclick = async () => {
+    if (!window.confirm('Git에 보관된 백업으로 현재 브라우저의 정산 데이터를 바꿉니다. 계속할까요?')) return;
+    try {
+      const envelope = await remoteBackup('GET');
+      const restored = await decryptBackup(envelope, savedBackup.encryptionKey);
+      change((next) => {
+        next.semesters = restored.semesters;
+        next.events = restored.events;
+        next.templates = restored.templates;
+        next.profile = restored.profile;
+      }, () => { location.hash = '#events'; render(); }, 'Git 백업을 복원했습니다.');
+    } catch (error) { status(error.message || 'Git 백업을 복원하지 못했어요.'); }
+  };
   $('#export-backup').onclick = () => {
     const backup = { format: 'member-check-backup', version: 1, exportedAt: new Date().toISOString(), state };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
