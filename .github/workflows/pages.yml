@@ -22,13 +22,7 @@ jobs:
       - name: Prepare static site
         run: |
           mkdir -p dist
-          cp index.html style.css app.js model.mjs dist/
-      - name: Generate public Supabase configuration
-        env:
-          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
-          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
-        run: |
-          node --input-type=module -e "import { writeFileSync } from 'node:fs'; const config = { supabaseUrl: process.env.SUPABASE_URL || '', publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY || '' }; writeFileSync('dist/config.js', 'export const config = ' + JSON.stringify(config, null, 2) + ';\\n');"
+          cp index.html style.css app.js model.mjs site-icon.jpg dist/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

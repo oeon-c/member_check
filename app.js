@@ -1,4 +1,3 @@
-import { config } from './config.js';
 import { newState, id, people, settlement, won, deadline, notice } from './model.mjs';
 
 const $ = (selector) => document.querySelector(selector);
@@ -9,10 +8,8 @@ const completionDialog = $('#completion');
 const status = (message) => { $('#status').textContent = message; };
 const escape = (value = '') => String(value).replace(/[&<>"']/g, (char) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-const local = !config.supabaseUrl || !config.publishableKey;
 const storageKey = 'club-treasurer-v1';
 let state = newState();
-let client, club, session;
 let saving = false;
 let selection = new Set();
 let eventDraft = null;
@@ -49,15 +46,8 @@ document.addEventListener('focusin', scheduleFocusedFieldReveal);
 window.visualViewport?.addEventListener('resize', scheduleFocusedFieldReveal);
 window.visualViewport?.addEventListener('scroll', scheduleFocusedFieldReveal);
 
-async function save(next) {
-  if (local) localStorage.setItem(storageKey, JSON.stringify(next));
-  else {
-    const { data, error } = await client.rpc('save_club', {
-      club_id: club.id, expected_revision: club.revision, next_state: next,
-    });
-    if (error) throw error;
-    club.revision = data;
-  }
+function save(next) {
+  localStorage.setItem(storageKey, JSON.stringify(next));
   state = next;
 }
 
@@ -562,18 +552,7 @@ function renderSettingsView() {
       ${state.templates.length ? state.templates.map((item) => `<details><summary>${escape(item.name)}</summary><pre class="template-body">${escape(item.body)}</pre></details>`).join('') : '<p>등록한 템플릿이 없어요.</p>'}
       <p><small>자동 입력 항목: {{이벤트명}} {{시행일}} {{인원}} {{참여자명단}} {{인당비용}} {{납부액}} {{마감}} {{총무}} {{은행}} {{계좌}} {{예금주}}</small></p>
     </section>
-    ${local ? '' : '<section><h2>인수인계</h2><p>링크를 만들고 후임 총무에게 직접 전달해 주세요. 후임이 링크에서 수락하면 관리 권한이 이전돼요.</p><button id="invite">인수인계 링크 만들기</button><label>인수인계 링크<input id="invite-url" readonly></label><button class="secondary" id="logout">로그아웃</button></section>'}`;
-  if (!local) {
-    $('#logout').onclick = async () => { await client.auth.signOut(); location.reload(); };
-    $('#invite').onclick = async () => {
-      const { data, error } = await client.rpc('create_handover', { club_id: club.id });
-      if (error) return status(error.message);
-      const url = new URL(location.pathname, location.origin);
-      url.searchParams.set('handover', data);
-      $('#invite-url').value = url.href;
-      $('#invite-url').select();
-    };
-  }
+    <section><h2>저장 안내</h2><p>정산 정보는 이 기기의 현재 브라우저에 저장됩니다. 다른 기기나 브라우저와 자동으로 동기화되지 않습니다.</p></section>`;
 }
 
 function renderSettingsEdit() {
@@ -625,50 +604,16 @@ function renderSettingsEdit() {
   });
 }
 
-async function start() {
-  if (local) {
-    $('#mode').textContent = '이 브라우저에서만 저장되는 체험판';
+function start() {
+  $('#mode').textContent = '이 브라우저에만 저장';
+  try {
     state = JSON.parse(localStorage.getItem(storageKey) ?? 'null') ?? newState();
-    render();
-    return;
+  } catch {
+    state = newState();
+    status('저장된 정보를 읽지 못해 새 화면으로 열었습니다.');
   }
-  const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2.86.0');
-  client = createClient(config.supabaseUrl, config.publishableKey);
-  const url = new URL(location.href);
-  const token = url.searchParams.get('handover');
-  const result = await client.auth.getSession();
-  if (result.error) throw result.error;
-  session = result.data.session;
-  if (!session) {
-    app.innerHTML = '<section><h1>동아리 정산</h1><button id="login">카카오 로그인</button></section>';
-    $('#login').onclick = async () => {
-      const redirectTo = new URL(location.pathname, location.origin);
-      if (token) redirectTo.searchParams.set('handover', token);
-      const { error } = await client.auth.signInWithOAuth({ provider: 'kakao', options: { redirectTo: redirectTo.href } });
-      if (error) status(error.message);
-    };
-    return;
-  }
-  if (token) {
-    app.innerHTML = '<section><h1>인수인계</h1><button id="accept">총무 권한 받기</button></section>';
-    $('#accept').onclick = async () => {
-      const { error } = await client.rpc('accept_handover', { invite_token: token });
-      if (error) return status(error.message);
-      location.replace(location.pathname);
-    };
-    return;
-  }
-  const { data, error } = await client.from('club_workspace').select('id,state,revision').maybeSingle();
-  if (error) throw error;
-  if (!data) {
-    app.innerHTML = '<section><h1>총무 권한이 필요해요</h1><p>후임 총무라면 전달받은 인수인계 링크를 열어 주세요.</p><button id="exit">로그아웃</button></section>';
-    $('#exit').onclick = async () => { await client.auth.signOut(); location.reload(); };
-    return;
-  }
-  club = data;
-  state = data.state;
   render();
 }
 
-window.addEventListener('hashchange', () => { if (local || club) render(); });
-start().catch((error) => status(error.message || '앱을 열지 못했어요.'));
+window.addEventListener('hashchange', render);
+start();
