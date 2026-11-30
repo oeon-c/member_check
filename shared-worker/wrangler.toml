@@ -8,4 +8,4 @@ ALLOWED_ORIGIN = "https://oeon-c.github.io"
 [[d1_databases]]
 binding = "DB"
 database_name = "member-check-shared"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "b32aca07-2f1e-4fcf-ac35-3e88ccee82ce"
