@@ -552,7 +552,50 @@ function renderSettingsView() {
       ${state.templates.length ? state.templates.map((item) => `<details><summary>${escape(item.name)}</summary><pre class="template-body">${escape(item.body)}</pre></details>`).join('') : '<p>등록한 템플릿이 없어요.</p>'}
       <p><small>자동 입력 항목: {{이벤트명}} {{시행일}} {{인원}} {{참여자명단}} {{인당비용}} {{납부액}} {{마감}} {{총무}} {{은행}} {{계좌}} {{예금주}}</small></p>
     </section>
-    <section><h2>저장 안내</h2><p>정산 정보는 이 기기의 현재 브라우저에 저장됩니다. 다른 기기나 브라우저와 자동으로 동기화되지 않습니다.</p></section>`;
+    <section><h2>데이터 백업</h2>
+      <p>정산 정보는 이 기기의 현재 브라우저에 저장됩니다. 백업 파일을 내려받아 안전한 곳에 보관하고, 필요할 때 이 앱에서 복원할 수 있습니다.</p>
+      <div class="event-actions"><button id="export-backup">백업 파일 저장</button><button class="secondary" id="choose-backup">백업 복원</button></div>
+      <input id="backup-file" type="file" accept="application/json,.json" hidden>
+      <p><small>복원하면 현재 브라우저에 저장된 내용을 백업 파일의 내용으로 바꿉니다.</small></p>
+    </section>
+    <section><h2>저장 안내</h2><p>다른 기기나 브라우저와 자동 동기화되지 않습니다. 브라우저 데이터나 사이트 저장 공간을 지우면 백업하지 않은 정보가 삭제될 수 있습니다.</p></section>`;
+  $('#export-backup').onclick = () => {
+    const backup = { format: 'member-check-backup', version: 1, exportedAt: new Date().toISOString(), state };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `member-check-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    status('백업 파일을 저장했어요.');
+  };
+  const fileInput = $('#backup-file');
+  $('#choose-backup').onclick = () => fileInput.click();
+  fileInput.onchange = async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    try {
+      const backup = JSON.parse(await file.text());
+      const restored = backup?.state;
+      const valid = backup?.format === 'member-check-backup' && backup.version === 1
+        && restored && typeof restored === 'object' && !Array.isArray(restored)
+        && Array.isArray(restored.semesters) && Array.isArray(restored.events)
+        && Array.isArray(restored.templates) && restored.profile && typeof restored.profile === 'object';
+      if (!valid) throw new Error('이 앱에서 만든 백업 파일인지 확인해 주세요.');
+      if (!window.confirm('현재 브라우저의 정산 정보를 백업 파일의 내용으로 바꿉니다. 계속할까요?')) return;
+      change((next) => {
+        next.semesters = restored.semesters;
+        next.events = restored.events;
+        next.templates = restored.templates;
+        next.profile = restored.profile;
+      }, () => { location.hash = '#events'; render(); }, '백업 데이터를 복원했습니다.');
+    } catch (error) {
+      status(error instanceof SyntaxError ? '백업 파일을 읽지 못했어요. JSON 파일인지 확인해 주세요.' : error.message || '백업을 복원하지 못했어요.');
+    } finally {
+      fileInput.value = '';
+    }
+  };
 }
 
 function renderSettingsEdit() {
