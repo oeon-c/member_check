@@ -1,0 +1,11 @@
+name = "member-check-shared"
+main = "src/index.js"
+compatibility_date = "2026-11-30"
+
+[vars]
+ALLOWED_ORIGIN = "https://oeon-c.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "member-check-shared"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"

@@ -23,6 +23,11 @@ jobs:
         run: |
           mkdir -p dist
           cp index.html style.css app.js model.mjs site-icon.jpg dist/
+      - name: Configure shared data API
+        env:
+          SHARED_API_URL: ${{ vars.SHARED_API_URL }}
+        run: |
+          node --input-type=module -e 'import { writeFileSync } from "node:fs"; writeFileSync("dist/config.js", `export const config = ${JSON.stringify({ apiUrl: process.env.SHARED_API_URL || "" }, null, 2)};\n`);'
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
